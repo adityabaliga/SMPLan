@@ -69,10 +69,10 @@ function get_param_new(){
         document.getElementById("customer").innerHTML = queries[lbl_customer_pos];
     }
 
-    //Merged packets have names like P1W1+P1W2+P2W1. Short ones stay in the header; long ones are
-    //replaced by "MERGED (n COILS)" and the full list is printed in the comments area instead.
+    //Merged packets have names like P1W1+P1W2+P2W1. The header always shows "MERGED (n COILS)" and the
+    //full list of coil names is printed in the comments area instead (the QR still carries the full name).
     var merged_names = queries[lbl_packet_name_pos].split('+');
-    var is_merged_long = (merged_names.length > 1 && queries[lbl_packet_name_pos].length > 18);
+    var is_merged_long = (merged_names.length > 1);
     var header_name = is_merged_long ? ("MERGED (" + merged_names.length + " COILS)") : queries[lbl_packet_name_pos];
     document.getElementById("smpl_no").innerHTML = queries[lbl_smpl_no_pos] + " - " + header_name + " (" +queries[lbl_mat_type_pos] + ")";
     document.getElementById("size").innerHTML = queries[lbl_size_pos];
@@ -84,16 +84,17 @@ function get_param_new(){
       document.getElementById("numbers").innerHTML = "NUMBERS: " + queries[lbl_numbers_pos];
       if(queries[lbl_size_pos].includes("coil") || queries[lbl_size_pos].includes("Coil")){
         var _cc = (queries[lbl_coil_count_pos] || "");
-        document.getElementById("numbers").innerHTML = (queries[lbl_numbers_pos] != "") ? "LENGTH: " + queries[lbl_numbers_pos] + " metres" : (_cc != "" ? _cc + " COILS" : "");
+        document.getElementById("numbers").innerHTML = (queries[lbl_numbers_pos] != "" ? "LENGTH: " + queries[lbl_numbers_pos] + " metres" : "") + ((queries[lbl_numbers_pos] != "" && _cc != "") ? " | " : "") + (_cc != "" ? _cc + " COILS" : "");
       }
       //document.getElementById("packet_name").innerHTML = queries[lbl_packet_name_pos];
       //document.getElementById("smpl_no").innerHTML = queries[lbl_smpl_no_pos];
      }else{
         if(queries[lbl_size_pos].includes("coil") || queries[lbl_size_pos].includes("Coil")){
+            if((queries[lbl_coil_count_pos] || "") != ""){
+                document.getElementById("size").innerHTML +=  " - " + queries[lbl_coil_count_pos] + " coils";
+            }
             if(queries[lbl_numbers_pos] != ""){
                 document.getElementById("size").innerHTML +=  " - " + queries[lbl_numbers_pos] + " metres";
-            }else if((queries[lbl_coil_count_pos] || "") != ""){
-                document.getElementById("size").innerHTML +=  " - " + queries[lbl_coil_count_pos] + " coils";
             }
         }else{
         document.getElementById("size").innerHTML +=  " - " + queries[lbl_numbers_pos] + " Nos";
@@ -288,7 +289,7 @@ function get_param_new(){
     }
 
     if(is_merged_long && document.getElementById("comments")){
-        //4 coils: 20px, 5-6 coils: 18px, 7-8 coils: 16px
+        //2-4 coils: 20px, 5-6 coils: 18px, 7-8 coils: 16px
         document.getElementById("comments").style.fontSize = (merged_names.length <= 4) ? "20px" : ((merged_names.length <= 6) ? "18px" : "16px");
         document.getElementById("comments").style.wordBreak = "break-word";
     }

@@ -2865,7 +2865,7 @@ function merge_selected_coils(){
     while(merged_row_by_group(group)){ merge_counter++; group = 'M' + merge_counter; }
 
     var names = rows.map(function(r){ return fg_val(r, FG.name); });
-    var lens  = uniq_join(rows.map(function(r){ return fg_val(r, FG.len); }), '/');
+    var lens  = fg_val(rows[0], FG.len);    //first coil's length: only an approximate idea for the sticker
     var methods = uniq_join(rows.map(function(r){ return fg_val(r, FG.method); }), '|');
     var eyes    = uniq_join(rows.map(function(r){ return fg_val(r, FG.eye); }), '|');
     if(methods.indexOf('|') !== -1) methods = '';   //members disagree -> user must pick
@@ -2993,7 +2993,7 @@ function print_label_merged(btn){
     data += document.getElementById('lbl_customer').value + '&';
     data += document.getElementById('lbl_machine').value + '&';
     data += v(MG.size) + '&';
-    data += '&';                           //coil length intentionally blank on merged sticker
+    data += v(MG.len) + '&';               //first coil's length (approximate), same position as on single-coil stickers
     data += v(MG.name) + '&';
     data += v(MG.lami) + '&';
     data += document.getElementById('lbl_mill_id').value + '&';
