@@ -783,6 +783,28 @@ async function startDispatchScanner() {
     }
 }
 
+const hardwareQRInput =
+    document.getElementById("hardware_qr_input");
+
+hardwareQRInput.addEventListener("keydown", function(event) {
+
+    if (event.key === "Enter") {
+        event.preventDefault();
+
+        const qrText = hardwareQRInput.value.trim();
+
+        // Clear the input immediately
+        hardwareQRInput.value = "";
+
+        if (qrText) {
+            processDispatchQR(qrText);
+        }
+
+        // Keep input ready for the next scan
+        hardwareQRInput.focus();
+    }
+});
+
 
 // Stop camera scanner
 
