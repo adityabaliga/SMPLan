@@ -2545,7 +2545,7 @@ function check_theory_wt(){
 
 function check_theory_wt_slit(){
     var net_wt_pos = 4;
-    var theory_wt_pos = 14;
+    var theory_wt_pos = FG.theory;
 
     var rowId = parseInt(event.target.parentNode.parentNode.id);
 
@@ -3043,15 +3043,22 @@ function packing_ok(method, eye, style, need_style){
     return true;
 }
 
+//A single coil may have NO packing yet (method and eye both blank): it stays "Packing Pending" and cannot be
+//dispatched until packing is entered. Half-filled packing is not accepted. Merged packets need complete packing.
+function coil_has_packing(row){
+    return !!(fg_val(row, FG.method) || fg_val(row, FG.eye));
+}
+
 function validatePacking(){
     var rows = fg_coil_rows();
     for(var i = 0; i < rows.length; i++){
         if(is_wip_row(rows[i])) continue;      //WIP coils are not packed
+        var g = fg_val(rows[i], FG.group);
+        if(!g && !coil_has_packing(rows[i])) continue;      //packing to be entered later
         if(!packing_ok(fg_val(rows[i], FG.method), fg_val(rows[i], FG.eye), '', false)){
-            alert('Select Pack Method and Eye Vertical option for packet ' + fg_val(rows[i], FG.name) + '.');
+            alert('Select both Pack Method and Eye Vertical option for packet ' + fg_val(rows[i], FG.name) + ', or leave both empty to enter packing later.');
             return false;
         }
-        var g = fg_val(rows[i], FG.group);
         if(g){
             if(!merged_row_by_group(g) || coils_in_group(g).length < 2){
                 alert('Merge group ' + g + ' is incomplete. Unmerge and merge again.');
@@ -3070,11 +3077,21 @@ function validatePacking(){
     return true;
 }
 
-//"Packed By" may be left empty while printing stickers, but must be filled before the page is submitted
+//True when any packing has been entered (so Packed By is needed)
+function any_packing_entered(){
+    var rows = fg_coil_rows();
+    for(var i = 0; i < rows.length; i++){
+        if(is_wip_row(rows[i])) continue;      //WIP coils are not packed
+        if(coil_has_packing(rows[i])) return true;
+    }
+    return document.getElementById('merged_table').rows.length > 1;
+}
+
+//Packed By is required once packing has been entered, but not when packing is left for later
 function validatePackedBy(){
     var el = document.getElementById('packed_by');
-    if(el && el.value.trim() === ''){
-        alert('Enter who packed the coils (Packed By) before submitting.');
+    if(el && el.value.trim() === '' && any_packing_entered()){
+        alert('Enter who packed the coils (Packed By), because packing has been entered.');
         el.focus();
         return false;
     }

@@ -35,6 +35,9 @@ from dispatch_header import DispatchHeader
 from dispatch_detail import DispatchDetail
 from slitter_batch import SlitterBatch
 from quality_issues import QualityIssues
+from packing_helpers import (PENDING, MAX_MERGE_COILS, build_coil_packing)
+from packing_helpers import (parse_packing_form, stock_status, save_packing_and_merges,
+                             wip_packet_names)
 import time
 import psycopg2
 from urllib.parse import unquote
@@ -1930,6 +1933,18 @@ def submit_processing():
         return render_template('/main_menu.html', message="Processing for " + smpl_no + " entered.")
 
 
+#---------------------------------------------------------------------------------------------
+# Merge Packets page: two routes for your Flask app.
+#
+#   GET  /merge_packets?smpl_no=...   loads the page with the unmerged FG slit coils of that SMPL
+#   POST /submit_merge_packets        saves net weights + packing, and merges the ticked coils
+#
+# Paste into your app module. It uses what the app already has: app, request, render_template, Markup,
+# psycopg2, Decimal and Incoming. Put the same login decorator(s) your other routes use above each route.
+# Needs the migration from earlier (processing_detail.packing / merged_packet_name, current_stock.packing).
+# ---------------------------------------------------------------------------------------------
+
+
 PACK_METHODS = ('Machine', 'Manual', 'No Packing')
 EYE_OPTIONS = ('Eye Vertical + Pallet', 'Eye Vertical + Pallet + Separator',
                'Eye Horizontal', 'Eye Horizontal + Pallet')
@@ -1947,6 +1962,17 @@ def build_coil_packing(method, style, eye):
         raise ValueError("Unknown pack style: " + repr(style))
     return 'HDPE|' + method + '|' + style + '|' + eye
     # to read it back: material, method, style, eye = packing.split('|')
+
+def get_connection():
+    # Use the same psycopg2.connect(...) settings as submit_slitting_processing
+    return psycopg2.connect(dbname='smpl_prodn', user='postgres', password='smpl@509',
+                            host='localhost', port=5432)
+
+
+def _fmt_num(x):
+    return format(Decimal(x).normalize(), 'f')  # Decimal('300.000') -> '300'
+
+
 
 @app.route("/submit_slitting_processing", methods=['GET', 'POST'])
 def submit_slitting_processing():
@@ -1995,7 +2021,7 @@ def submit_slitting_processing():
         no_of_helpers = request.form['no_of_helpers']
         fg_id = request.form['fg_id']
         names_of_qc = request.form['names_of_qc']
-        packed_by = request.form.get('packed_by', '').strip() or None
+        # packed_by = request.form.get('packed_by', '').strip() or None
         # names_of_helpers = request.form['names_of_helpers']
         # name_of_packer = request.form['name_of_packer']
         # names_of_qc = ''
@@ -2012,47 +2038,11 @@ def submit_slitting_processing():
         rm_wt = Decimal(request.form['input_weight'])
         cs_rm_id = request.form['cs_rm_id']
 
-        fg_pack_method_lst = request.form.getlist('lbl_pack_method')
-        fg_pack_style_lst = request.form.getlist('lbl_pack_style')
-        fg_eye_lst = request.form.getlist('lbl_eye')
-        fg_merge_group_lst = request.form.getlist('lbl_merge_group')
-
-        m_group_lst = request.form.getlist('m_group')
-        m_name_lst = request.form.getlist('m_packet_name')
-        m_net_wt_lst = request.form.getlist('m_net_wt')
-        m_method_lst = request.form.getlist('m_pack_method')
-        m_style_lst = request.form.getlist('m_pack_style')
-        m_eye_lst = request.form.getlist('m_eye')
-
-        _n = len(fg_packet_name_lst)
-        if any(len(l) != _n for l in (fg_pack_method_lst, fg_pack_style_lst, fg_eye_lst,
-                                      fg_merge_group_lst, fg_net_wt_lst)) \
-                or any(len(l) != len(m_group_lst) for l in (m_name_lst, m_net_wt_lst, m_method_lst,
-                                                            m_style_lst, m_eye_lst)):
-            return render_template('/main_menu.html',
-                                   message="Processing Entry not completed. Packing fields out of sync. Reload the page and try again.")
-
+        wip_names = wip_packet_names(width_name_lst, fg_yes_no_lst, part_name_lst)
         try:
-            # packet_name -> (packing string, merge group)
-            # packets that are WIP (decided per width): no packing, no sticker
-            wip_names = {part_name + width_name
-                         for width_name, fg_yes_no in zip(width_name_lst, fg_yes_no_lst) if fg_yes_no != 'FG'
-                         for part_name in part_name_lst}
-
-            packing_by_packet = {
-                n: (build_coil_packing(me, st, ey), g)
-                for n, me, st, ey, g in zip(fg_packet_name_lst, fg_pack_method_lst, fg_pack_style_lst,
-                                            fg_eye_lst, fg_merge_group_lst)
-                if n not in wip_names
-            }
-            merged_packets = {
-                g: {'name': nm, 'net_wt': Decimal(nw or 0), 'packing': build_coil_packing(me, st, ey)}
-                for g, nm, nw, me, st, ey in zip(m_group_lst, m_name_lst, m_net_wt_lst,
-                                                 m_method_lst, m_style_lst, m_eye_lst)
-            }
+            pack = parse_packing_form(request.form, wip_names)
         except ValueError as error:
             return render_template('/main_menu.html', message=f"Processing Entry not completed. {error}")
-        net_by_packet = {n: Decimal(w or 0) for n, w in zip(fg_packet_name_lst, fg_net_wt_lst)}
 
 
         # Establish a database connection
@@ -2085,8 +2075,8 @@ def submit_slitting_processing():
                     cursor.execute("insert into processing (smpl_no, operation, processing_date, start_time, "
                                    "end_time, setting_start_time, setting_end_time, production_time, setting_time, no_of_qc, "
                                    "no_of_helpers, names_of_qc,setting_date, total_processed_wt,"
-                                   "total_cuts, previous_processing_id, packed_by) values (%s, %s,%s, %s, "
-                                   "%s, %s, %s, %s, %s, %s,%s, %s, %s, %s, %s, %s, %s) "
+                                   "total_cuts, previous_processing_id) values (%s, %s,%s, %s, "
+                                   "%s, %s, %s, %s, %s, %s,%s, %s, %s, %s, %s, %s) "
                                    "returning processing_id",
                                    (processing.smpl_no, processing.operation, processing.processing_date,
                                     processing.start_time, processing.end_time, processing.setting_start_time,
@@ -2115,6 +2105,7 @@ def submit_slitting_processing():
                             output_width = Decimal(output_width)
 
                             packet_name = part_name + width_name
+                            out_status = stock_status(fg_yes_no, packet_name, pack)  # 'FG', 'Packing Pending' or 'WIP'
                             part_weight = Decimal(thickness * float(output_width) * float(part_length) * 0.00000785)
                             if "ALUMINIUM " in mat_type or "ALU " in mat_type:
                                 part_weight = Decimal(thickness * float(output_width) * float(part_length) * 0.0000027)
@@ -2238,7 +2229,7 @@ def submit_slitting_processing():
                                         cursor.execute(
                                             "select weight, numbers, unit, cs_id from current_stock where smpl_no = %s and width = %s "
                                             "and length = %s and status = %s and packet_name = %s and length2 = %s and lami = %s",
-                                            (smpl_no, output_width, output_length, fg_yes_no, _packet_name, output_length2, lami))
+                                            (smpl_no, output_width, output_length, out_status, _packet_name, output_length2, lami))
 
                                         user_data = cursor.fetchone()
                                     if user_data:
@@ -2281,7 +2272,7 @@ def submit_slitting_processing():
                                             net_wt = 0
 
                                         cs_cc = CurrentStock(smpl_no, customer, part_weight, processed_numbers, thickness,
-                                                             output_width, output_length, fg_yes_no, grade, unit, _packet_name,
+                                                             output_width, output_length, out_status, grade, unit, _packet_name,
                                                              output_length2, processing_date, processing_id, second_customer,
                                                              net_wt, lami)
                                         cursor.execute(
@@ -2321,7 +2312,7 @@ def submit_slitting_processing():
 
 
                                     cs_cc = CurrentStock(smpl_no, customer, part_weight, processed_numbers, thickness,
-                                                         output_width, output_length, fg_yes_no, grade, unit,
+                                                         output_width, output_length, out_status, grade, unit,
                                                          packet_name,
                                                          output_length2, processing_date, processing_id, second_customer,
                                                          net_wt, lami)
@@ -2376,64 +2367,9 @@ def submit_slitting_processing():
 
                                 cursor.execute("delete from current_stock where cs_id = %s", (cs_rm_id,))
 
-                    # ---- packing + merged packets ------------------------------------------
-                    member_names = {}  # group -> [packet names in table order]
-                    for pname, (_pk, grp) in packing_by_packet.items():
-                        if grp:
-                            member_names.setdefault(grp, []).append(pname)
-
-                    for pname, (pk, grp) in packing_by_packet.items():
-                        merged_name = None
-                        if grp:
-                            if grp not in merged_packets:
-                                raise ValueError("Merge group " + grp + " has no merged packet")
-                            if pk != merged_packets[grp]['packing']:
-                                raise ValueError("Packing of " + pname + " differs from its merged packet")
-                            merged_name = '+'.join(member_names[grp])
-                        cursor.execute(
-                            "update processing_detail set packing = %s, merged_packet_name = %s "
-                            "where processing_id = %s and packet_name = %s",
-                            (pk, merged_name, processing_id, pname))
-                        if not grp:  # individual FG coils: packing goes on their stock row too
-                            cursor.execute(
-                                "update current_stock set packing = %s "
-                                "where processing_id = %s and packet_name = %s and status = 'FG'",
-                                (pk, processing_id, pname))
-
-                    for grp, m in merged_packets.items():
-                        members = member_names.get(grp, [])
-                        merged_name = '+'.join(members)
-                        if len(members) < 2 or len(members) > MAX_MERGE_COILS:
-                            raise ValueError("Merge " + merged_name + ": needs 2 to " + str(MAX_MERGE_COILS) + " coils")
-                        if m['name'] != merged_name:
-                            raise ValueError("Merged packet name mismatch: " + m['name'] + " vs " + merged_name)
-
-                        cursor.execute(
-                            "select cs_id, weight, numbers, width, length, length2, lami, second_customer, customer, "
-                            "thickness, grade, unit, date, status from current_stock "
-                            "where processing_id = %s and packet_name = any(%s) and status = 'FG' for update",
-                            (processing_id, members))
-                        rows = cursor.fetchall()
-                        if len(rows) != len(members):
-                            raise ValueError("Merge " + merged_name + ": expected " + str(len(members)) +
-                                             " stock rows, found " + str(len(rows)))
-                        if len({(r[3], r[6] or '', (r[7] or '').strip().upper()) for r in rows}) != 1:
-                            raise ValueError("Merge " + merged_name + ": width, lamination or 2nd customer differ")
-                        if abs(sum(net_by_packet[n] for n in members) - m['net_wt']) > Decimal('0.001'):
-                            raise ValueError("Merge " + merged_name + ": net weight does not match the coils")
-
-                        tot_wt = round(sum(Decimal(r[1]) for r in rows), 3)
-                        tot_nos = sum(Decimal(r[2]) for r in rows)
-                        f = rows[0]
-                        cursor.execute("delete from current_stock where cs_id = any(%s)", ([r[0] for r in rows],))
-                        cursor.execute(
-                            "insert into current_stock (smpl_no, weight, numbers, width, length, status, customer, thickness, "
-                            "grade, unit, packet_name, length2, date, processing_id, second_customer, net_wt, lami, packing) "
-                            "values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                            (smpl_no, tot_wt, tot_nos, f[3], f[4], f[13], f[8], f[9], f[10], f[11], merged_name,
-                             f[5], f[12], processing_id, f[7], m['net_wt'], f[6], m['packing']))
-
+                    save_packing_and_merges(cursor, processing_id, pack)
                     connection.commit()
+
                     print("Data inserted successfully!")
 
                 else:
@@ -2457,6 +2393,206 @@ def submit_slitting_processing():
             connection.close()
 
         return render_template('/main_menu.html', message=Markup("Processing for " + smpl_no + " entered"))
+
+
+@app.route("/merge_packets", methods=['GET'])
+def merge_packets():
+    smpl_no = (request.args.get('smpl_no') or '').strip()
+    if not smpl_no:
+        return render_template('merge_packets.html', incoming=None, coils=[], operation='', message='')
+    try:
+        incoming = Incoming.load_smpl_by_smpl_no(smpl_no)
+    except Exception:
+        incoming = None
+    if not incoming:
+        return render_template('merge_packets.html', incoming=None, coils=[], operation='',
+                               message="SMPL no. " + smpl_no + " was not found")
+
+    mat_type = incoming.material_type or ''
+    density = 0.0000027 if ("ALUMINIUM " in mat_type or "ALU " in mat_type) else 0.00000785
+
+    connection = get_connection()
+    try:
+        cursor = connection.cursor()
+        # Single slit coils: packed (FG) or still waiting for packing. Merged packets have a '+' in the name.
+        cursor.execute(
+            "select cs.cs_id, cs.packet_name, cs.thickness, cs.width, cs.weight, cs.second_customer, "
+            "cs.net_wt, cs.lami, cs.packing, "
+            "(select pd.machine from processing_detail pd where pd.processing_id = cs.processing_id "
+            "   and pd.packet_name = cs.packet_name limit 1), cs.processing_id "
+            "from current_stock cs "
+            "where cs.smpl_no = %s and cs.status in ('FG', %s) and cs.length = 0 "
+            "and cs.packet_name not like '%%+%%' and cs.packet_name not in ('', 'WIP') "
+            "and exists (select 1 from processing_detail pd where pd.processing_id = cs.processing_id "
+            "            and pd.packet_name = cs.packet_name and pd.operation in ('Slitting', 'Mini_Slitting')) "
+            "order by cs.processing_id, cs.cs_id",
+            (incoming.smpl_no, PENDING))
+        rows = cursor.fetchall()
+    finally:
+        connection.close()
+
+    coils = []
+    operation = ''
+    for cs_id, packet_name, thickness, width, weight, second_customer, net_wt, lami, packing, machine, _pid in rows:
+        operation = operation or (machine or '')
+        try:
+            length = int(round(float(weight) / (float(thickness) * float(width) * density)))
+        except ZeroDivisionError:
+            length = 0
+        method = style = eye = ''
+        if packing and packing.count('|') == 3:
+            _material, method, style, eye = packing.split('|')
+        coils.append({
+            'cs_id': cs_id, 'packet_name': packet_name, 'width': _fmt_num(width), 'length': length,
+            'weight': str(round(Decimal(weight), 3)), 'second_customer': second_customer or '',
+            'net_wt': '' if not net_wt else _fmt_num(net_wt), 'lami': lami or '',
+            'method': method, 'style': style, 'eye': eye})
+
+    # Sticker date and QC name come from the processing record of these coils. If the coils come from more than
+    # one processing, the most recent one is used.
+    sticker_date, qc_name = '', ''
+    if rows:
+        connection = get_connection()
+        try:
+            cursor = connection.cursor()
+            cursor.execute("select processing_date, names_of_qc from processing where processing_id = %s",
+                           (max(r[10] for r in rows),))
+            prow = cursor.fetchone()
+        finally:
+            connection.close()
+        if prow:
+            sticker_date = str(prow[0])[:10] if prow[0] else ''  # yyyy-mm-dd
+            qc_name = prow[1] or ''
+
+    return render_template('merge_packets.html', incoming=incoming, coils=coils,
+                           operation=operation or 'Slitting', message='',
+                           sticker_date=sticker_date, qc_name=qc_name)
+
+
+@app.route("/submit_merge_packets", methods=['POST'])
+def submit_merge_packets():
+    smpl_no = request.form['smpl_no']
+    packed_by = (request.form.get('packed_by') or '').strip()
+
+    cs_id_lst = request.form.getlist('lbl_cs_id')
+    name_lst = request.form.getlist('lbl_packet_name')
+    net_lst = request.form.getlist('lbl_net_wt')
+    cust2_lst = request.form.getlist('lbl_2nd_customer')
+    method_lst = request.form.getlist('lbl_pack_method')
+    style_lst = request.form.getlist('lbl_pack_style')
+    eye_lst = request.form.getlist('lbl_eye')
+    group_lst = request.form.getlist('lbl_merge_group')
+    m_group_lst = request.form.getlist('m_group')
+    m_name_lst = request.form.getlist('m_packet_name')
+    m_net_lst = request.form.getlist('m_net_wt')
+    m_method_lst = request.form.getlist('m_pack_method')
+    m_style_lst = request.form.getlist('m_pack_style')
+    m_eye_lst = request.form.getlist('m_eye')
+
+    n = len(cs_id_lst)
+    if n == 0 or any(len(l) != n for l in (name_lst, net_lst, cust2_lst, method_lst, style_lst, eye_lst, group_lst)) \
+            or any(len(l) != len(m_group_lst) for l in (m_name_lst, m_net_lst, m_method_lst, m_style_lst, m_eye_lst)):
+        return render_template('/main_menu.html',
+                               message="Merge entry not completed. Fields out of sync. Reload the page and try again.")
+
+    connection = get_connection()
+    try:
+        connection.autocommit = False
+        cursor = connection.cursor()
+
+        # packing string per coil; None = packing still to be entered (only allowed for single coils)
+        packings = []
+        for i in range(n):
+            if not group_lst[i] and not method_lst[i] and not eye_lst[i]:
+                packings.append(None)
+            else:
+                packings.append(build_coil_packing(method_lst[i], style_lst[i], eye_lst[i]))
+        merged = {g: {'name': nm, 'net_wt': Decimal(nw or 0), 'packing': build_coil_packing(me, st, ey)}
+                  for g, nm, nw, me, st, ey in zip(m_group_lst, m_name_lst, m_net_lst,
+                                                   m_method_lst, m_style_lst, m_eye_lst)}
+        if any(p is not None for p in packings) and not packed_by:
+            raise ValueError("Enter Packed By, because packing has been entered.")
+        cs_ids = [int(x) for x in cs_id_lst]
+        if len(set(cs_ids)) != n:
+            raise ValueError("The same coil appears twice")
+
+        cursor.execute(
+            "select cs_id, packet_name, status, smpl_no, weight, numbers, width, length, length2, lami, "
+            "second_customer, customer, thickness, grade, unit, date, processing_id, packing "
+            "from current_stock where cs_id = any(%s) for update", (cs_ids,))
+        stock = {r[0]: r for r in cursor.fetchall()}
+        for cs_id, name in zip(cs_ids, name_lst):
+            r = stock.get(cs_id)
+            if r is None or r[1] != name or r[2] not in ('FG', PENDING) or r[3] != smpl_no or '+' in name:
+                raise ValueError("Packet " + name + " has changed since the page was loaded. Reload and try again.")
+
+        members_of = {}
+        for i, g in enumerate(group_lst):
+            if g:
+                members_of.setdefault(g, []).append(i)
+        if set(members_of) != set(merged):
+            raise ValueError("Merge groups do not match the merged packets")
+
+        # Single coils: net weight and 2nd customer always. Packing (and FG status) only when it is new or changed;
+        # an already-packed coil that is saved unchanged keeps the name of whoever packed it.
+        for i, cs_id in enumerate(cs_ids):
+            if group_lst[i]:
+                continue
+            net = Decimal(net_lst[i] or 0)
+            row = stock[cs_id]
+            if packings[i] is None or (row[2] == 'FG' and row[17] == packings[i]):
+                cursor.execute("update current_stock set net_wt = %s, second_customer = %s where cs_id = %s",
+                               (net, cust2_lst[i], cs_id))
+                continue
+            cursor.execute("update current_stock set net_wt = %s, second_customer = %s, packing = %s, "
+                           "status = 'FG' where cs_id = %s",
+                           (net, cust2_lst[i], packings[i], cs_id))
+            cursor.execute("update processing_detail set packing = %s, merged_packet_name = NULL, packed_by = %s "
+                           "where processing_id = %s and packet_name = %s",
+                           (packings[i], packed_by, row[16], name_lst[i]))
+
+        # Merged packets: replace the member rows with one FG row
+        for g, idxs in members_of.items():
+            m = merged[g]
+            names = [name_lst[i] for i in idxs]
+            merged_name = '+'.join(names)
+            if len(idxs) < 2 or len(idxs) > MAX_MERGE_COILS:
+                raise ValueError("Merge " + merged_name + ": needs 2 to " + str(MAX_MERGE_COILS) + " coils")
+            if m['name'] != merged_name:
+                raise ValueError("Merged packet name mismatch: " + m['name'] + " vs " + merged_name)
+            rows = [stock[cs_ids[i]] for i in idxs]
+            if len({(r[6], r[9] or '', r[11], r[12]) for r in rows}) != 1:
+                raise ValueError("Merge " + merged_name + ": width, lamination, customer or thickness differ")
+            if len({cust2_lst[i].strip().upper() for i in idxs}) != 1:
+                raise ValueError("Merge " + merged_name + ": 2nd customer differs")
+            if any(packings[i] != m['packing'] for i in idxs):
+                raise ValueError("Merge " + merged_name + ": packing differs between the coils and the packet")
+            if abs(sum(Decimal(net_lst[i] or 0) for i in idxs) - m['net_wt']) > Decimal('0.001'):
+                raise ValueError("Merge " + merged_name + ": net weight does not match the coils")
+
+            tot_wt = round(sum(Decimal(r[4]) for r in rows), 3)
+            tot_nos = sum(Decimal(r[5]) for r in rows)
+            f = rows[0]
+            cursor.execute("delete from current_stock where cs_id = any(%s)", ([r[0] for r in rows],))
+            cursor.execute(
+                "insert into current_stock (smpl_no, weight, numbers, width, length, status, customer, thickness, "
+                "grade, unit, packet_name, length2, date, processing_id, second_customer, net_wt, lami, packing) "
+                "values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (f[3], tot_wt, tot_nos, f[6], f[7], 'FG', f[11], f[12], f[13], f[14], merged_name,
+                 f[8], f[15], f[16], cust2_lst[idxs[0]], m['net_wt'], f[9], m['packing']))
+            for i, r in zip(idxs, rows):
+                cursor.execute("update processing_detail set packing = %s, merged_packet_name = %s, packed_by = %s "
+                               "where processing_id = %s and packet_name = %s",
+                               (m['packing'], merged_name, packed_by, r[16], name_lst[i]))
+
+        connection.commit()
+    except (Exception, psycopg2.Error) as error:
+        connection.rollback()
+        return render_template('/main_menu.html', message=f"Merge entry not completed. {error}")
+    finally:
+        connection.close()
+
+    return render_template('/main_menu.html', message=Markup("Packets for " + smpl_no + " saved"))
 
 
 @app.route('/process_data', methods=['POST'])
