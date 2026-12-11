@@ -2076,7 +2076,7 @@ def submit_slitting_processing():
                                    "end_time, setting_start_time, setting_end_time, production_time, setting_time, no_of_qc, "
                                    "no_of_helpers, names_of_qc,setting_date, total_processed_wt,"
                                    "total_cuts, previous_processing_id) values (%s, %s,%s, %s, "
-                                   "%s, %s, %s, %s, %s, %s,%s, %s, %s, %s, %s, %s) "
+                                   "%s, %s, %s, %s, %s, %s,%s, %s, %s, %s, %s) "
                                    "returning processing_id",
                                    (processing.smpl_no, processing.operation, processing.processing_date,
                                     processing.start_time, processing.end_time, processing.setting_start_time,
@@ -2084,7 +2084,7 @@ def submit_slitting_processing():
                                     processing.no_of_qc, processing.no_of_helpers, processing.names_of_qc,
                                     processing.setting_date,
                                     processing.total_processed_wt, processing.total_cuts,
-                                    processing.previous_processing_id, packed_by))
+                                    processing.previous_processing_id))
 
                     # cursor.execute("select processing_id from processing where oid= %s", (cursor.lastrowid,))
                     processing_id = cursor.fetchone()[0]
