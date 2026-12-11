@@ -991,13 +991,11 @@ var controller = (function(orderCtrl, UICtrl) {
                     numbers = Math.round((stageProcWt * 1000) / (thickness * detail.cc_width * detail.cc_length * 0.0000027));
                 }
             }
-            if(wt_per_pkt > 0){
-                nos_per_pkt = Math.ceil((wt_per_pkt) / (thickness * detail.cc_width * detail.cc_length * 0.00000785));
-                 if (material_type.includes("ALUMINIUM")){
-                    nos_per_pkt = Math.ceil((wt_per_pkt) / (thickness * detail.cc_width * detail.cc_length * 0.0000027));
-                }
-                no_of_pkts = Math.ceil(numbers / (nos_per_pkt));
-
+            if(wt_per_pkt > 0 && numbers > 0){
+                // Same logic as onChangeWtPerPkt (normal entry)
+                no_of_pkts  = Math.round(stageProcWt*1000 / wt_per_pkt);
+                if(no_of_pkts < 1){ no_of_pkts = 1; }
+                nos_per_pkt = Math.round(numbers / no_of_pkts);
             }
         }
 
@@ -1016,8 +1014,8 @@ var controller = (function(orderCtrl, UICtrl) {
             numbers:          numbers,
             no_of_pkts:       no_of_pkts,
             nos_per_pkt:      nos_per_pkt,
-            packing:          detail.packing_type,
-            remarks:          detail.remarks,
+            packing:          (detail.packing_type || '').split('/').map(function(s){ return s.trim(); }).filter(Boolean).join(' / '),
+            remarks:          detail.remarks || '',
             op_processing_wt: op_processing_wt,
             no_of_parts:      no_of_parts,
             length_per_part:  parseFloat(length_per_part.toFixed(2)),
