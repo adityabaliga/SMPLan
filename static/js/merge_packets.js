@@ -523,6 +523,33 @@ function coil_has_packing(row){
     return !!(fg_val(row, FG.method) || fg_val(row, FG.eye));
 }
 
+//"Apply to all": copies Pack Method / Pack Style / Eye Vertical from the first single coil that has complete packing
+//to every single coil that has NO packing yet. Coils that already have any packing, WIP coils (locked) and coils
+//in a merged packet are never touched, so nothing the operator already entered can be overwritten.
+function apply_packing_to_all(){
+    var wip = function(r){ return (typeof is_wip_row === 'function') && is_wip_row(r); };
+    var rows = fg_coil_rows().filter(function(r){ return !wip(r) && !fg_val(r, FG.group); });
+    var src = null;
+    for(var i = 0; i < rows.length; i++){
+        if(fg_val(rows[i], FG.method) && fg_val(rows[i], FG.eye)){ src = rows[i]; break; }
+    }
+    if(!src){
+        alert('Enter Pack Method and Eye Vertical on one coil first, then click Apply to all.');
+        return;
+    }
+    var method = fg_val(src, FG.method), style = fg_val(src, FG.style), eye = fg_val(src, FG.eye);
+    var n = 0;
+    rows.forEach(function(r){
+        if(r === src || coil_has_packing(r)) return;
+        r.cells[FG.method].lastChild.value = method;
+        r.cells[FG.eye].lastChild.value = eye;
+        r.cells[FG.style].lastChild.value = style;
+        apply_no_packing_rules_coil(r, false);
+        n++;
+    });
+    if(!n) alert('No coils without packing to fill.');
+}
+
 function validatePacking(){
     var rows = fg_coil_rows();
     for(var i = 0; i < rows.length; i++){
